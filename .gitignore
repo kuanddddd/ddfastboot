@@ -1,0 +1,26 @@
+# Local Android SDK / Gradle configuration
+local.properties
+
+# Signing material — never commit
+keystore.properties
+release.keystore
+*.keystore
+*.jks
+
+# Build output
+.gradle/
+.kotlin/
+build/
+app/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
