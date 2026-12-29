@@ -4,12 +4,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
 import java.security.KeyPairGenerator
 import java.security.interfaces.RSAPublicKey
 import java.util.Base64
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class LogicTest {
     @Test
@@ -130,6 +136,130 @@ class LogicTest {
         val info = RootManagerDetector.resolve(emptyList(), emptySet())
         assertEquals(RootManagerType.Unknown, info.type)
         assertEquals("未知 root", info.label)
+    }
+
+    @Test
+    fun parsesPayloadPropertiesAndUpdateStatus() {
+        val props = SystemPackageParser.parseProperties(
+            """
+                FILE_HASH=abc=
+                FILE_SIZE=12345
+                METADATA_HASH=def=
+                METADATA_SIZE=678
+                # comment
+                SWITCH_SLOT_ON_REBOOT=1
+            """.trimIndent(),
+        )
+        assertEquals("12345", props["FILE_SIZE"])
+        assertEquals("abc=", props["FILE_HASH"])
+        assertEquals("1", props["SWITCH_SLOT_ON_REBOOT"])
+
+        val status = SystemUpdatePlanner.parseUpdateStatus(
+            "LAST_CHECKED_TIME=1\nPROGRESS=0.125\nCURRENT_OP=UPDATE_STATUS_DOWNLOADING",
+        )
+        assertEquals("DOWNLOADING", status?.operation)
+        assertEquals(0.125, status?.progress)
+        assertEquals(
+            "UPDATED_NEED_REBOOT",
+            SystemUpdatePlanner.parseUpdateStatus("CURRENT_OP=UPDATED_NEED_REBOOT")?.operation,
+        )
+        assertTrue(SystemUpdatePlanner.isSuccessOperation("UPDATED_NEED_REBOOT"))
+        assertTrue(SystemUpdatePlanner.isErrorOperation("REPORTING_ERROR_EVENT"))
+    }
+
+    @Test
+    fun extractsPayloadAndPropertiesFromSyntheticCardPackage() {
+        val payload = ByteArray(4096) { (it % 251).toByte() }
+        val properties = buildString {
+            append("FILE_HASH=abc=\n")
+            append("FILE_SIZE=${payload.size}\n")
+            append("METADATA_HASH=def=\n")
+            append("METADATA_SIZE=42\n")
+        }
+        val metadata = "pre-device=rothko\npost-build=HyperOS-test"
+        val zipBytes = ByteArrayOutputStream().also { bytes ->
+            ZipOutputStream(bytes).use { zip ->
+                zip.putNextEntry(ZipEntry("payload.bin"))
+                zip.write(payload)
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("payload_properties.txt"))
+                zip.write(properties.toByteArray())
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("META-INF/com/android/metadata"))
+                zip.write(metadata.toByteArray())
+                zip.closeEntry()
+            }
+        }.toByteArray()
+        val directory = Files.createTempDirectory("abflash-package-test").toFile()
+        val info = SystemPackageParser.parseStream(
+            input = ByteArrayInputStream(zipBytes),
+            name = "test-card.zip",
+            zipSize = zipBytes.size.toLong(),
+            directory = directory,
+        )
+        assertEquals(payload.size.toLong(), info.payloadSize)
+        assertEquals("abc=", info.headers["FILE_HASH"])
+        assertEquals("rothko", info.deviceHint)
+        assertEquals("HyperOS-test", info.buildHint)
+        assertTrue(info.headerArgument.contains("METADATA_SIZE=42"))
+        assertEquals(payload.size.toLong(), File(info.payloadCachePath).length())
+        info.cleanup()
+        assertFalse(File(info.payloadCachePath).exists())
+    }
+
+    @Test
+    fun plansPartitionRestoreFromCurrentSlotToOtherSlot() {
+        val partitions = listOf(
+            PartitionInfo("boot_a", 1),
+            PartitionInfo("boot_b", 1),
+            PartitionInfo("init_boot_a", 1),
+            PartitionInfo("init_boot_b", 1),
+            PartitionInfo("dtbo_a", 1),
+            PartitionInfo("dtbo_b", 1),
+            PartitionInfo("super", 1),
+            PartitionInfo("userdata", 1),
+        )
+        val copies = SystemUpdatePlanner.preserveCopies(
+            selected = setOf(
+                "boot_a",
+                "init_boot_b",
+                "dtbo_a",
+                "dtbo_b",
+                "super",
+            ),
+            currentSlot = "a",
+            targetSlot = "b",
+            partitions = partitions,
+            excludedBases = setOf("init_boot"),
+        )
+        assertEquals(listOf("boot", "dtbo"), copies.map { it.base })
+        assertEquals("boot_a", copies.first { it.base == "boot" }.source)
+        assertEquals("boot_b", copies.first { it.base == "boot" }.target)
+        assertEquals("dtbo_b", copies.first { it.base == "dtbo" }.target)
+    }
+
+    @Test
+    fun choosesBootPatchPartitionAndSupportsOnlyKsuFamily() {
+        val partitions = listOf(
+            PartitionInfo("boot_a", 1),
+            PartitionInfo("boot_b", 1),
+            PartitionInfo("init_boot_a", 1),
+            PartitionInfo("init_boot_b", 1),
+        )
+        assertEquals("init_boot", SystemUpdatePlanner.rootPartitionBase(partitions))
+        assertEquals("init_boot_b", SystemUpdatePlanner.targetBootPartition(partitions, "b"))
+        assertTrue(
+            SystemUpdatePlanner.supportsAutoRoot(
+                RootManagerInfo(RootManagerType.SukiSU, "SukiSU Nova"),
+            ),
+        )
+        assertFalse(
+            SystemUpdatePlanner.supportsAutoRoot(
+                RootManagerInfo(RootManagerType.Magisk, "Magisk"),
+            ),
+        )
+        assertEquals("b", SystemUpdatePlanner.otherSlot("a"))
+        assertEquals(1, SystemUpdatePlanner.slotIndex("b"))
     }
 
     @Test

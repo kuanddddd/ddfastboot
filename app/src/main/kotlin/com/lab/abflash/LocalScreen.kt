@@ -65,10 +65,32 @@ fun LocalScreen(
     var operationResult by remember { mutableStateOf<OperationResult?>(null) }
     var partitionQuery by remember { mutableStateOf("") }
     var rootManager by remember { mutableStateOf<RootManagerInfo?>(null) }
+    var updateEngineAvailable by remember { mutableStateOf<Boolean?>(null) }
+    var systemPackage by remember { mutableStateOf<SystemPackageInfo?>(null) }
+    var showSystemDialog by remember { mutableStateOf(false) }
+    var showPreserveDialog by remember { mutableStateOf(false) }
+    var preserveSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var autoRoot by remember { mutableStateOf(true) }
+    var pendingSystemConfirm by remember { mutableStateOf<SystemUpdateRequest?>(null) }
+    var systemError by remember { mutableStateOf("") }
 
-    LaunchedEffect(actionPartition != null, pendingFlash != null, operationResult != null) {
+    LaunchedEffect(
+        actionPartition != null,
+        pendingFlash != null,
+        operationResult != null,
+        systemPackage != null,
+        showSystemDialog,
+        showPreserveDialog,
+        pendingSystemConfirm != null,
+    ) {
         onScreenModal(
-            actionPartition != null || pendingFlash != null || operationResult != null
+            actionPartition != null ||
+                pendingFlash != null ||
+                operationResult != null ||
+                systemPackage != null ||
+                showSystemDialog ||
+                showPreserveDialog ||
+                pendingSystemConfirm != null
         )
     }
     DisposableEffect(Unit) {
@@ -94,6 +116,85 @@ fun LocalScreen(
                 )
             } else {
                 status = "未读取到设备信息"
+            }
+        }
+    }
+
+    val packagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                busy = true
+                resultText = ""
+                operationResult = null
+                systemError = ""
+                status = "正在解析卡刷包并提取 payload"
+                try {
+                    val parsed = withContext(Dispatchers.IO) {
+                        SystemPackageParser.parse(context, uri)
+                    }
+                    val available = withContext(Dispatchers.IO) {
+                        SystemUpdater.updateEngineClientPath() != null
+                    }
+                    systemPackage = parsed
+                    updateEngineAvailable = available
+                    preserveSelected = emptySet()
+                    autoRoot = SystemUpdatePlanner.supportsAutoRoot(rootManager)
+                    status = "已解析系统包"
+                    showSystemDialog = true
+                } catch (e: Throwable) {
+                    status = "系统包解析失败"
+                    val message = "系统包解析失败：${e.message ?: e.javaClass.simpleName}"
+                    resultText = message
+                    operationResult = OperationResult(
+                        success = false,
+                        title = "系统包解析失败",
+                        content = message,
+                    )
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+
+    fun startSystemUpdate(req: SystemUpdateRequest) {
+        scope.launch {
+            busy = true
+            resultText = ""
+            operationResult = null
+            status = "正在准备系统包更新"
+            try {
+                val outcome = SystemUpdater.run(req) { message -> status = message }
+                busy = false
+                status = if (outcome.success) {
+                    "系统包更新成功，重启后将进入新槽"
+                } else {
+                    "系统包更新失败"
+                }
+                resultText = outcome.content
+                operationResult = OperationResult(
+                    success = outcome.success,
+                    title = outcome.title,
+                    content = outcome.content,
+                )
+            } catch (e: Throwable) {
+                busy = false
+                status = "系统包更新失败"
+                val message = "系统包更新异常：${e.message ?: e.javaClass.simpleName}"
+                resultText = message
+                operationResult = OperationResult(
+                    success = false,
+                    title = "系统包更新失败",
+                    content = message,
+                )
+            } finally {
+                req.packageInfo.cleanup()
+                systemPackage = null
+                preserveSelected = emptySet()
+                showSystemDialog = false
+                showPreserveDialog = false
+                pendingSystemConfirm = null
+                busy = false
             }
         }
     }
@@ -190,6 +291,14 @@ fun LocalScreen(
         partitionQuery = ""
         resultText = ""
         rootManager = null
+        updateEngineAvailable = null
+        systemPackage?.cleanup()
+        systemPackage = null
+        showSystemDialog = false
+        showPreserveDialog = false
+        preserveSelected = emptySet()
+        pendingSystemConfirm = null
+        systemError = ""
         status = "正在检查 root 权限…"
         val cached = withContext(Dispatchers.IO) { PreviewStore.loadLocal(context) }
         previewSavedAt = cached?.savedAt
@@ -206,6 +315,10 @@ fun LocalScreen(
                 val now = System.currentTimeMillis()
                 PreviewStore.saveLocal(context, result, now)
                 previewSavedAt = now
+                status = "正在检查系统更新接口"
+                updateEngineAvailable = withContext(Dispatchers.IO) {
+                    SystemUpdater.updateEngineClientPath() != null
+                }
                 status = "已读取本机信息"
             } catch (e: Throwable) {
                 status = "读取失败：${e.message ?: e.javaClass.simpleName}"
@@ -228,6 +341,20 @@ fun LocalScreen(
     } else {
         val needle = partitionQuery.trim()
         partitions.filter { it.name.contains(needle, ignoreCase = true) }
+    }
+    val currentSlot = info?.slot
+    val targetSlot = currentSlot?.let { SystemUpdatePlanner.otherSlot(it) }
+    val rootBase = SystemUpdatePlanner.rootPartitionBase(partitions)
+    val autoRootSupported = SystemUpdatePlanner.supportsAutoRoot(rootManager)
+    val preservedBases = SystemUpdatePlanner.preservedBases(preserveSelected)
+    val conflict = when {
+        currentSlot !in listOf("a", "b") ->
+            "无法识别当前 A/B 槽位，不能进行 B机系统包更新。"
+        autoRoot && rootBase != null && rootBase in preservedBases ->
+            "保留列表包含 ${rootBase}_*，但自动 patch root 会写入新槽 $rootBase。请取消保留 $rootBase，或关闭自动保留 root。"
+        autoRoot && !autoRootSupported ->
+            "当前 root 管理器暂不支持自动 patch，请关闭自动保留 root。"
+        else -> null
     }
     LazyColumn(
         modifier = Modifier
@@ -301,6 +428,20 @@ fun LocalScreen(
         if (info != null) {
             item { SectionTitle("设备信息") }
             item { SpecCard(rows = localInfoRows(info, rootOk, rootManager)) }
+        }
+
+        if (rootOk == true && info != null) {
+            item { SectionTitle("系统包更新（B机）") }
+            item {
+                SystemUpdateCard(
+                    rootManager = rootManager,
+                    updateEngineAvailable = updateEngineAvailable,
+                    busy = busy,
+                    onSelectPackage = {
+                        if (!busy) packagePicker.launch(arrayOf("*/*"))
+                    },
+                )
+            }
         }
 
         if (partitions.isNotEmpty()) {
@@ -408,6 +549,96 @@ fun LocalScreen(
             onConfirm = {
                 pendingFlash = null
                 startLocalFlash(req)
+            },
+        )
+    }
+
+    if (showSystemDialog && systemPackage != null) {
+        SystemPackageDialog(
+            packageInfo = systemPackage!!,
+            rootManager = rootManager,
+            currentSlot = currentSlot,
+            targetSlot = targetSlot,
+            autoRoot = autoRoot,
+            autoRootSupported = autoRootSupported,
+            preserveCount = preserveSelected.size,
+            updateEngineAvailable = updateEngineAvailable,
+            conflict = conflict,
+            error = systemError,
+            onAutoRootChange = { autoRoot = it },
+            onSelectPreserve = {
+                showSystemDialog = false
+                showPreserveDialog = true
+            },
+            onDismiss = {
+                showSystemDialog = false
+                systemPackage?.cleanup()
+                systemPackage = null
+                preserveSelected = emptySet()
+                systemError = ""
+            },
+            onStart = {
+                val pkg = systemPackage
+                val slot = currentSlot
+                val target = targetSlot
+                if (pkg == null || slot == null || target == null) {
+                    systemError = "无法识别当前 A/B 槽位"
+                } else if (conflict == null) {
+                    showSystemDialog = false
+                    pendingSystemConfirm = SystemUpdateRequest(
+                        packageInfo = pkg,
+                        preserve = preserveSelected,
+                        autoRoot = autoRoot,
+                        rootManager = rootManager,
+                        currentSlot = slot,
+                        targetSlot = target,
+                        partitions = partitions,
+                    )
+                } else {
+                    systemError = conflict
+                }
+            },
+        )
+    }
+
+    if (showPreserveDialog && systemPackage != null) {
+        PreservePartitionsDialog(
+            partitions = partitions,
+            selected = preserveSelected,
+            onToggle = { name ->
+                preserveSelected = if (name in preserveSelected) {
+                    preserveSelected - name
+                } else {
+                    preserveSelected + name
+                }
+            },
+            onSelectAll = { preserveSelected = partitions.map { it.name }.toSet() },
+            onClear = { preserveSelected = emptySet() },
+            onDismiss = {
+                showPreserveDialog = false
+                showSystemDialog = true
+            },
+        )
+    }
+
+    pendingSystemConfirm?.let { req ->
+        FlashConfirmDialog(
+            show = true,
+            locked = info?.unlocked != true,
+            summary = buildString {
+                append("将执行 B机系统包更新：\n")
+                append("文件：${req.packageInfo.name}\n")
+                append("写入另一槽：${req.currentSlot} → ${req.targetSlot}\n")
+                append("自动 patch root：${if (req.autoRoot) "开启" else "关闭"}\n")
+                append("保留分区：${req.preserve.size} 项（更新后从当前槽回写新槽）")
+            }.trim(),
+            onDismiss = {
+                pendingSystemConfirm = null
+                showSystemDialog = true
+            },
+            onConfirm = {
+                pendingSystemConfirm = null
+                startSystemUpdate(req)
             },
         )
     }
