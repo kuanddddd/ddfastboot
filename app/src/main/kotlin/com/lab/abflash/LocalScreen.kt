@@ -64,6 +64,7 @@ fun LocalScreen(
     var previewSavedAt by remember { mutableStateOf<Long?>(null) }
     var operationResult by remember { mutableStateOf<OperationResult?>(null) }
     var partitionQuery by remember { mutableStateOf("") }
+    var rootManager by remember { mutableStateOf<RootManagerInfo?>(null) }
 
     LaunchedEffect(actionPartition != null, pendingFlash != null, operationResult != null) {
         onScreenModal(
@@ -188,12 +189,15 @@ fun LocalScreen(
         pendingPickPartition = null
         partitionQuery = ""
         resultText = ""
+        rootManager = null
         status = "正在检查 root 权限…"
         val cached = withContext(Dispatchers.IO) { PreviewStore.loadLocal(context) }
         previewSavedAt = cached?.savedAt
         val rooted = withContext(Dispatchers.IO) { RootShell.isRoot() }
         rootOk = rooted
         if (rooted) {
+            status = "正在识别 root 管理器…"
+            rootManager = withContext(Dispatchers.IO) { RootManagerDetector.detect() }
             status = "正在读取本机信息和分区"
             try {
                 val result = withContext(Dispatchers.IO) { LocalDevice.readTargetInfo() }
@@ -248,7 +252,7 @@ fun LocalScreen(
                 hint = status,
                 detail = when {
                     rootOk == true && busy -> status
-                    rootOk == true -> localDetail(info)
+                    rootOk == true -> localDetail(info, rootManager)
                     else -> ""
                 },
                 tag = "ROOT",
@@ -296,7 +300,7 @@ fun LocalScreen(
 
         if (info != null) {
             item { SectionTitle("设备信息") }
-            item { SpecCard(rows = localInfoRows(info, rootOk)) }
+            item { SpecCard(rows = localInfoRows(info, rootOk, rootManager)) }
         }
 
         if (partitions.isNotEmpty()) {
@@ -416,21 +420,32 @@ fun LocalScreen(
     }
 }
 
-private fun localDetail(info: TargetInfo?): String {
+private fun localDetail(info: TargetInfo?, rootManager: RootManagerInfo?): String {
     val parts = mutableListOf<String>()
     (info?.model ?: info?.product)?.let { parts += it }
     info?.systemVersion?.let { parts += it }
     info?.slot?.let { parts += "槽位 $it" }
+    rootManager?.let { parts += it.displayName }
     return parts.joinToString(" · ")
 }
 
-private fun localInfoRows(info: TargetInfo?, rootOk: Boolean?): List<Pair<String, String>> {
+private fun localInfoRows(
+    info: TargetInfo?,
+    rootOk: Boolean?,
+    rootManager: RootManagerInfo?,
+): List<Pair<String, String>> {
     val rows = mutableListOf<Pair<String, String>>()
     rows += "当前模式" to "B机（本机）"
     rows += "Root 权限" to when (rootOk) {
         true -> "已获取"
         false -> "未获取"
         null -> "检查中…"
+    }
+    rows += "Root 管理器" to when {
+        rootOk == true && rootManager != null -> rootManager.displayName
+        rootOk == true -> "未识别"
+        rootOk == false -> "未获取"
+        else -> "检查中…"
     }
     if (info != null) {
         rows += "机型" to (info.model ?: info.product ?: "未知")

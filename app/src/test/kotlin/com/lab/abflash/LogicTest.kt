@@ -76,6 +76,63 @@ class LogicTest {
     }
 
     @Test
+    fun detectsSukiSUFromManagerPackageAndKsuMarker() {
+        val info = RootManagerDetector.resolve(
+            packages = listOf(RootManagerDetector.ManagerPackage("com.sukisu.nova", "1.4.0")),
+            marks = setOf("ksu", "ksud"),
+        )
+        assertEquals(RootManagerType.SukiSU, info.type)
+        assertEquals("SukiSU Nova 1.4.0", info.displayName)
+        assertEquals("com.sukisu.nova", info.packageName)
+    }
+
+    @Test
+    fun detectsKernelSUWhenNoSukiSUManagerIsInstalled() {
+        val info = RootManagerDetector.resolve(
+            packages = listOf(RootManagerDetector.ManagerPackage("me.weishu.kernelsu", "1.2.3")),
+            marks = setOf("ksu"),
+        )
+        assertEquals(RootManagerType.KernelSU, info.type)
+        assertEquals("KernelSU 1.2.3", info.displayName)
+    }
+
+    @Test
+    fun prefersSukiSUOverKernelSUWhenBothManagersExist() {
+        val info = RootManagerDetector.resolve(
+            packages = listOf(
+                RootManagerDetector.ManagerPackage("me.weishu.kernelsu", "1.2.3"),
+                RootManagerDetector.ManagerPackage("com.sukisu.nova", "1.4.0"),
+            ),
+            marks = setOf("ksu"),
+        )
+        assertEquals(RootManagerType.SukiSU, info.type)
+    }
+
+    @Test
+    fun detectsAPatchAndMagisk() {
+        val apatch = RootManagerDetector.resolve(
+            packages = listOf(RootManagerDetector.ManagerPackage("me.bmax.apatch", "0.10.7")),
+            marks = setOf("ap"),
+        )
+        assertEquals(RootManagerType.APatch, apatch.type)
+        assertEquals("APatch 0.10.7", apatch.displayName)
+
+        val magisk = RootManagerDetector.resolve(
+            packages = listOf(RootManagerDetector.ManagerPackage("com.topjohnwu.magisk", "29.0")),
+            marks = setOf("magisk"),
+        )
+        assertEquals(RootManagerType.Magisk, magisk.type)
+        assertEquals("Magisk 29.0", magisk.displayName)
+    }
+
+    @Test
+    fun reportsUnknownRootWhenNoManagerOrMarkerMatches() {
+        val info = RootManagerDetector.resolve(emptyList(), emptySet())
+        assertEquals(RootManagerType.Unknown, info.type)
+        assertEquals("未知 root", info.label)
+    }
+
+    @Test
     fun adbPublicKeyBlobIsAnAndroidPublicKey() {
         val generator = KeyPairGenerator.getInstance("RSA")
         generator.initialize(2048)
