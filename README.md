@@ -2,6 +2,12 @@
 
 Android 手机通过 OTG 互相刷写分区 / 在本机备份分区的工具。当前版本 v1.4。
 
+## 下载
+
+最新 APK：[GitHub Releases](https://github.com/kuanddddd/ddfastboot/releases/latest)
+
+v1.4 SHA-256：`bfeb7c6776d6614c8923cf30567fdd0d88c055138c4f968eac249bce8231c91a`
+
 界面参考 **SukiSU Nova 的 Miuix 模式**：Miuix 0.9.5 的玻璃顶栏、玻璃悬浮胶囊底栏、大圆角卡片、绿色状态卡、统计卡和设备信息 SpecSheet。
 
 ## 两个 Tab
