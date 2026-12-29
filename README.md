@@ -6,7 +6,7 @@ Android 手机通过 OTG 互相刷写分区 / 在本机备份分区的工具。�
 
 最新 APK：[GitHub Releases](https://github.com/kuanddddd/ddfastboot/releases/latest)
 
-项目网站：[kuanddddd.github.io/ddfastboot](https://kuanddddd.github.io/ddfastboot/)
+项目网站：[kuanddddd.github.io](https://kuanddddd.github.io/)
 
 v1.4 SHA-256：`bfeb7c6776d6614c8923cf30567fdd0d88c055138c4f968eac249bce8231c91a`
 
